@@ -1,0 +1,54 @@
+name: Sync Naver Blog
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+
+concurrency:
+  group: naver-blog-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the website
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Read public RSS and append new posts
+        run: python3 .github/scripts/sync_naver.py
+
+      - name: Save new links and synchronization status
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html .github/naver-rss-state.json
+          if ! git diff --cached --quiet; then
+            git commit -m "Sync Naver Blog posts"
+            git push origin HEAD:main
+          fi
+
+      - name: Request Pages build if the latest revision is not published
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          build=$(gh api "repos/$GITHUB_REPOSITORY/pages/builds/latest")
+          status=$(jq -r '.status' <<< "$build")
+          built_revision=$(jq -r '.commit // ""' <<< "$build")
+          if [[ "$built_revision" == "$revision" && "$status" == "built" ]]; then
+            echo "The latest revision is already published."
+          elif [[ "$status" == "queued" || "$status" == "building" ]]; then
+            echo "A Pages build is already in progress; the next scheduled run will recheck it."
+          else
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pages/builds"
+          fi
